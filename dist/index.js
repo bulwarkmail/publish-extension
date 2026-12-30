@@ -60,11 +60,18 @@ function normalizeDirectoryUrl(raw) {
   }
   return input2.replace(/\/+$/, "");
 }
-async function fetchWithTimeout(url, init, timeoutMs = REQUEST_TIMEOUT_MS) {
+async function fetchJson(url, init, timeoutMs = REQUEST_TIMEOUT_MS) {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: init.signal ?? ac.signal });
+    const res = await fetch(url, { ...init, signal: init.signal ?? ac.signal });
+    const text = await res.text();
+    let body = null;
+    try {
+      body = JSON.parse(text);
+    } catch {
+    }
+    return { res, body };
   } catch (err) {
     if (ac.signal.aborted) throw new PublishError(`Request timed out after ${Math.round(timeoutMs / 1e3)}s`, void 0, "timeout");
     throw new PublishError(`Network error calling ${url}: ${err instanceof Error ? err.message : String(err)}`, void 0, "network_error");
@@ -73,8 +80,9 @@ async function fetchWithTimeout(url, init, timeoutMs = REQUEST_TIMEOUT_MS) {
   }
 }
 async function call(url, init, timeoutMs = REQUEST_TIMEOUT_MS) {
-  const res = await fetchWithTimeout(url, { ...init, headers: { "Content-Type": "application/json", "User-Agent": "bulwarkmail-extension-cli", ...init.headers } }, timeoutMs);
-  const body = await res.json().catch(() => null);
+  const answer = await fetchJson(url, { ...init, headers: { "Content-Type": "application/json", "User-Agent": "bulwarkmail-extension-cli", ...init.headers } }, timeoutMs);
+  const { res } = answer;
+  const body = answer.body;
   if (!res.ok) {
     throw new PublishError(
       body?.error?.message ?? `${res.status} ${res.statusText}`,
@@ -95,9 +103,9 @@ async function githubOidcToken(audience, opts = {}) {
   const reqUrl = `${url}${url.includes("?") ? "&" : "?"}audience=${encodeURIComponent(audience)}`;
   const maxRetries = opts.maxRetries ?? 2;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    const res = await fetchWithTimeout(reqUrl, { headers: { Authorization: `Bearer ${bearer}` } });
+    const { res, body: answer } = await fetchJson(reqUrl, { headers: { Authorization: `Bearer ${bearer}` } });
     if (res.ok) {
-      const body = await res.json().catch(() => null);
+      const body = answer;
       if (!body || typeof body.value !== "string" || !body.value) throw new PublishError("GitHub returned no OIDC token");
       return body.value;
     }
